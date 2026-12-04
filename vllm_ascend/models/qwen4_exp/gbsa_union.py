@@ -10,6 +10,24 @@ from typing import Any
 
 import torch
 
+import ctypes
+import functools
+
+
+@functools.lru_cache(maxsize=1)
+def qsa_union_op_available() -> bool:
+    """True when the runtime ships the aclnnQsaUnionInputs symbol.
+
+    CANN 9.3.0 builds (20261113, P257) ship libopapi.so without it;
+    dispatch_qsa_attention then routes the whole plan through the legacy
+    GBSA path instead of failing at the first union dispatch.
+    """
+    try:
+        return hasattr(ctypes.CDLL("libopapi.so"), "aclnnQsaUnionInputs")
+    except OSError:
+        return False
+
+
 UNION_SIZE = 8
 BLOCK_Y = 4
 INVALID_KEY = 1 << 30
