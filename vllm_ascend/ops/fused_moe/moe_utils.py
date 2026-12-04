@@ -141,29 +141,58 @@ def gather_from_sequence_parallel_region(
     return _gather_along_first_dim(input_, group, output_split_sizes)
 
 
-@lru_cache(maxsize=1)
-def supports_cann_mega_moe_mixed_int_shared() -> bool:
-    """Check that CANN can describe INT4 routed and INT8 shared weights independently."""
-    try:
-        mega_moe = import_module("cann_ops_transformer.ops").mega_moe
-        parameters = inspect.signature(mega_moe).parameters
-    except (ImportError, AttributeError, TypeError, ValueError):
-        return False
-    required = {
+_CANN_MEGA_MOE_SHARED_FUSION_ARGS = frozenset(
+    {
         "shared_l1_weights",
         "shared_l2_weights",
         "shared_l1_weights_sf",
         "shared_l2_weights_sf",
         "shared_expert_quant_out_dtype",
         "shared_weight1_type",
-        "shared_weight2_type",
     }
-    keyword_parameters = {
+)
+# The mixed INT layout additionally needs a second weight-type field so the
+# routed (INT4) and shared (INT8) payloads can be described independently.
+_CANN_MEGA_MOE_MIXED_INT_SHARED_ARGS = _CANN_MEGA_MOE_SHARED_FUSION_ARGS | {"shared_weight2_type"}
+
+
+def _cann_mega_moe_keyword_parameters() -> set[str] | None:
+    """Keyword parameters of the installed CANN MegaMoe entry point.
+
+    ``None`` means the package (or the entry point) is not importable, which is
+    a "no ABI" answer rather than an error: MegaMoe is optional at runtime.
+    """
+    try:
+        mega_moe = import_module("cann_ops_transformer.ops").mega_moe
+        parameters = inspect.signature(mega_moe).parameters
+    except (ImportError, AttributeError, TypeError, ValueError):
+        return None
+    return {
         name
         for name, parameter in parameters.items()
         if parameter.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
     }
-    return required <= keyword_parameters
+
+
+@lru_cache(maxsize=1)
+def supports_cann_mega_moe_shared_expert_fusion() -> bool:
+    """Check that the installed CANN MegaMoe ABI can carry a fused shared expert.
+
+    The hardware capability only states which payload family the silicon runs;
+    the ``shared_l1_weights``/``shared_l2_weights`` keyword family is part of the
+    ``cann_ops_transformer`` package, so an older build would otherwise accept
+    ``enable_fused_mc2=3`` and fail (or silently drop the shared expert) during
+    the weight rebuild.
+    """
+    keyword_parameters = _cann_mega_moe_keyword_parameters()
+    return keyword_parameters is not None and _CANN_MEGA_MOE_SHARED_FUSION_ARGS <= keyword_parameters
+
+
+@lru_cache(maxsize=1)
+def supports_cann_mega_moe_mixed_int_shared() -> bool:
+    """Check that CANN can describe INT4 routed and INT8 shared weights independently."""
+    keyword_parameters = _cann_mega_moe_keyword_parameters()
+    return keyword_parameters is not None and _CANN_MEGA_MOE_MIXED_INT_SHARED_ARGS <= keyword_parameters
 
 
 def load_cann_mega_moe_ops():

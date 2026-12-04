@@ -132,6 +132,11 @@ class AscendSharedExperts:
 
     _megamoe_shared_weights_disposed: bool = False
     _a8_int_fused_activation_supported: bool | None = None
+    # Payload family of the routed MegaMoe contract this machine implements:
+    # "MXFP" (A5) or "arch22 INT8" (A2 and A3, same arch22 ABI). Class-level
+    # defaults keep the A5 family for the paths that never ran the setup gate.
+    _megamoe_shared_fusion_platform: str = "MXFP"
+    _megamoe_shared_fusion_mxfp: bool = True
 
     def __init__(
         self,
@@ -175,9 +180,10 @@ class AscendSharedExperts:
                 )
             self.finegrained_tp_group = get_shared_expert_tp_group()
 
-        # Shared-expert fusion into the A5 MegaMoe operator: disabled until the
-        # setup below proves the configuration is supported, then armed once
-        # both shared linears have been processed into the MegaMoe layout.
+        # Shared-expert fusion into the MegaMoe operator (A5 MXFP, A2/A3 arch22
+        # INT8): disabled until the setup below proves the configuration is
+        # supported, then armed once both shared linears have been processed
+        # into the MegaMoe layout.
         self.megamoe_shared_weights_ready = False
         self._megamoe_shared_fusion_disabled = False
         self._megamoe_shared_parts: dict[str, torch.Tensor] = {}
@@ -228,21 +234,32 @@ class AscendSharedExperts:
         hardware_profile = get_current_hardware_profile()
         if not hardware_profile.supports(HardwareCapability.CANN_MEGAMOE_SHARED_EXPERT_FUSION):
             return
+        # The capability is the silicon contract; the fused shared-expert ABI is
+        # part of the installed cann_ops_transformer package. Without the probe
+        # an older CANN build would arm the fusion and only fail while rebuilding
+        # the weights, after the standalone forward was already disabled.
+        if not moe_utils.supports_cann_mega_moe_shared_expert_fusion():
+            self._disable_megamoe_shared_fusion(
+                "the installed cann_ops_transformer MegaMoe ABI has no fused shared-expert payload "
+                "(shared_l1_weights/shared_l2_weights); upgrade CANN or set enable_fused_mc2=2"
+            )
+            return
         # The payload family follows the machine's routed MegaMoe contract rather
-        # than a separate capability: A5 keeps the MXFP layouts, A3 (arch22) the
-        # INT8 A8W8 one.
+        # than a separate capability: A5 keeps the MXFP layouts, A2/A3 (arch22)
+        # the INT8 A8W8 one.
         supports_mxfp_fusion = hardware_profile.supports(HardwareCapability.CANN_MEGAMOE_MXFP)
+        self._megamoe_shared_fusion_mxfp = supports_mxfp_fusion
         if supports_mxfp_fusion:
-            self._megamoe_shared_fusion_platform = "A5/MXFP"
+            self._megamoe_shared_fusion_platform = "MXFP"
         else:
-            # A3 (arch22) INT8 shared fusion, enabled by enable_fused_mc2=3. The
+            # arch22 INT8 shared fusion, enabled by enable_fused_mc2=3. The
             # arch22 kernel consumes shared_l1/l2 when the INT8 payload uses the
             # routed (in, out) FRACTAL_NZ layout: a per-expert list of 2-D int8
             # weights plus a 1-D per-output-channel uint64 scale, matching the
             # routed-expert INT8 descriptor contract.
-            self._megamoe_shared_fusion_platform = "A3/INT8"
-        # On A3 the routed experts can be W8A8 or W4A8, while the shared
-        # linears must supply W8A8 weights.
+            self._megamoe_shared_fusion_platform = "arch22 INT8"
+        # On the arch22 family the routed experts can be W8A8 or W4A8, while the
+        # shared linears must supply W8A8 weights.
         supported_quant_types = (
             (QuantType.W8A8MXFP, QuantType.W4A4MXFP, QuantType.W4A8MXFP)
             if supports_mxfp_fusion
@@ -444,22 +461,23 @@ class AscendSharedExperts:
         is_int8 = weight_dtype == torch.int8
         self._megamoe_shared_weight_dtype = weight_dtype
         # The routed layer already fixed this machine's MegaMoe payload family:
-        # A5 accepts the MXFP layouts only, arch22 (A3) accepts the INT8 one. A
-        # checkpoint that quantizes the shared expert into the other family
-        # cannot be expressed by the operator, and publishing it would also
-        # skip the standalone forward, so fall back before rebuilding anything.
-        platform = getattr(self, "_megamoe_shared_fusion_platform", "A5/MXFP")
-        is_mxfp_platform = platform != "A3/INT8"
+        # A5 accepts the MXFP layouts only, the arch22 family (A2/A3) accepts the
+        # INT8 one. A checkpoint that quantizes the shared expert into the other
+        # family cannot be expressed by the operator, and publishing it would
+        # also skip the standalone forward, so fall back before rebuilding
+        # anything.
+        platform = self._megamoe_shared_fusion_platform
+        is_mxfp_platform = self._megamoe_shared_fusion_mxfp
         if weight_dtype in (torch.uint8, torch.float8_e4m3fn) and not is_mxfp_platform:
             self._disable_megamoe_shared_fusion(
-                f"shared-expert weight dtype {weight_dtype} is an MXFP payload, but the "
-                f"routed MegaMoe layer on {platform} consumes the arch22 INT8 family",
+                f"shared-expert weight dtype {weight_dtype} is an MXFP payload, but this "
+                f"machine's routed MegaMoe contract is the {platform} family",
             )
             return
         if is_int8 and is_mxfp_platform:
             self._disable_megamoe_shared_fusion(
                 f"shared-expert weight dtype {weight_dtype} is an arch22 INT8 payload, but "
-                f"the routed MegaMoe layer on {platform} consumes the MXFP family",
+                f"this machine's routed MegaMoe contract is the {platform} family",
             )
             return
         # The MXFP padding attributes describe block_128/block_32 shard
@@ -688,7 +706,7 @@ class AscendSharedExperts:
             logger.info_once(
                 "Fused the shared expert into the %s MegaMoe operator "
                 "(enable_fused_mc2=3, shared quant type %s, shared weight dtype %s).",
-                getattr(self, "_megamoe_shared_fusion_platform", "A5/MXFP"),
+                self._megamoe_shared_fusion_platform,
                 self._megamoe_shared_quant_type,
                 getattr(self, "_megamoe_shared_weight_dtype", "unknown"),
             )
