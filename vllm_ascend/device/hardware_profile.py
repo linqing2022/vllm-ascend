@@ -78,8 +78,8 @@ class HardwareCapability(Enum):
     # The capability states that the platform can run the shared expert inside
     # the operator; which weight/scale family that payload uses is a property of
     # the machine, taken from its routed MegaMoe contract: A5 keeps the MXFP
-    # layouts (CANN_MEGAMOE_MXFP), A3 (arch22) uses the INT8 W8A8 layout. Both
-    # assume the shared and routed experts share a residual width.
+    # layouts (CANN_MEGAMOE_MXFP), A2 and A3 (arch22) use the INT8 W8A8 layout.
+    # Both assume the shared and routed experts share a residual width.
     CANN_MEGAMOE_SHARED_EXPERT_FUSION = auto()
     # Split a mixed chunked-prefill batch into separate prefill and decode FIA calls.
     CHUNKED_PREFILL_PHASE_SPLIT = auto()
@@ -451,6 +451,19 @@ _HARDWARE_PROFILES: Mapping[AscendDeviceType, HardwareProfile] = MappingProxyTyp
                 # x_active_mask handling to a convention the A2 operator does
                 # not implement.
                 HardwareCapability.CANN_MEGAMOE,
+                # The arch22 kernel also carries the fused shared-expert ABI
+                # (shared_l1/l2 weights, scales and quant metadata), so A2 runs
+                # the same INT8 payload family as A3. Measured coverage is still
+                # narrow: the only A2 configuration exercised so far is
+                # Qwen3.8-Flash-Next with W4A8 routed and W8A8 int8 shared
+                # experts (mixed-int ABI); every other A2 combination (W8A8
+                # routed, other models) rides the same arch22 gates on A3
+                # evidence alone. The per-layer gates in
+                # ``shared_experts._setup_megamoe_shared_fusion`` (INT8 shared
+                # payload, matching activation, unsharded weights) plus the
+                # installed-ABI probe are what keep a mismatched payload on the
+                # standalone shared-expert forward.
+                HardwareCapability.CANN_MEGAMOE_SHARED_EXPERT_FUSION,
             },
         ),
         AscendDeviceType.A3: HardwareProfile(
