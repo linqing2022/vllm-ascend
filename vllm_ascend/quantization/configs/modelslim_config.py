@@ -759,6 +759,17 @@ class AscendModelSlimConfig(QuantizationConfig):
                 if self._has_quant_weight(candidate):
                     return candidate
 
+        if model_type == "glm_loop" and prefix.startswith("model.layers."):
+            # GLM-5.4 stores the text stack under `model.language_model.` (VL
+            # serialisation) while the text model queries `model.layers.*`.
+            candidate = prefix.replace(
+                "model.layers.",
+                "model.language_model.layers.",
+                1,
+            )
+            if not self._has_quant_weight(prefix) and self._has_quant_weight(candidate):
+                return candidate
+
         if model_type == "glm5_next_mtp" and prefix.startswith("model.layers."):
             candidate = prefix.replace(
                 "model.layers.",

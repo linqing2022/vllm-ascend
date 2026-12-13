@@ -118,6 +118,18 @@ def register_model():
         "Eagle3LlamaForCausalLM", "vllm_ascend.models.llama_eagle3:AscendEagle3LlamaForCausalLM"
     )
     ModelRegistry.register_model(
+        # GLM-5.4 (GlmLoop): 78 physical layers replayed as 26 + 28x2 + 24.
+        # The config classes live beside the model so the architecture resolves
+        # without trust_remote_code (the checkpoint ships no auto_map).
+        "GlmLoopForCausalLM",
+        "vllm_ascend.models.glm54_loop:AscendGlmLoopForCausalLM",
+    )
+    ModelRegistry.register_model(
+        # GLM-5.4 MTP draft (layers.78); owns the weights, spec-decode not wired.
+        "GlmLoopMTPModel",
+        "vllm_ascend.models.glm54_mtp:AscendGlmLoopMTP",
+    )
+    ModelRegistry.register_model(
         "Glm5NextForCausalLM",
         "vllm_ascend.models.glm5next.model:Glm5NextForCausalLM",
     )
